@@ -44,6 +44,7 @@ public class LastHitScreen extends Screen {
     }
 
     private void build() {
+        Cfg.save(); // lưu mỗi lần đổi tab
         clearChildren();
         labels.clear();
         int cx = this.width / 2;

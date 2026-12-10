@@ -48,9 +48,10 @@ public class Cfg {
     public String webhookUrl = "";
     public String webhookMsgId = "";
 
-    public static Cfg I = load();
-
+    // GSON phải khai báo TRƯỚC I, nếu không load() chạy lúc GSON còn null nên không bao giờ đọc được file
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
+    public static Cfg I = load();
 
     private static Path path() {
         return FabricLoader.getInstance().getConfigDir().resolve("lasthit.json");
