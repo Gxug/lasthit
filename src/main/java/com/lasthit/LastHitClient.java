@@ -1,11 +1,9 @@
 package com.lasthit;
 
-import com.mojang.brigadier.arguments.DoubleArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
@@ -13,6 +11,7 @@ import net.minecraft.client.util.InputUtil;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.decoration.ArmorStandEntity;
+import net.minecraft.entity.player.PlayerAbilities;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.Identifier;
@@ -22,153 +21,468 @@ import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
-
-import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.argument;
-import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.literal;
+import java.util.Map;
 
 /**
- * LastHit: mỗi tick, nếu có mục tiêu (khớp tên) trong tầm chém và máu <= dmg + margin
- * và vũ khí đã hồi chiêu đủ thì chém 1 phát (tối đa 1 phát / lần hồi chiêu).
- * Bắt buộc phải đặt tên mục tiêu (/lasthit name ...) nên không bao giờ tự đánh người/mob lạ.
+ * LastHit: tự bay tới boss khi có thông báo, đứng sau lưng chờ máu boss <= dmg * hệ số,
+ * rồi chém tới chết. Ngoài ra chém last-hit khi máu boss <= dmg.
+ * Phím K: bật/tắt tự động. Phím Right Shift: mở menu.
  */
 public class LastHitClient implements ClientModInitializer {
-    // ===== Cấu hình (đổi bằng lệnh /lasthit) =====
-    static boolean enabled = false;
-    static String targetName = "";   // phần tên boss, không phân biệt hoa thường
-    static double dmg = 1000;        // sát thương 1 phát chém của bạn
-    static double margin = 0;        // cộng thêm vào dmg để chém sớm hơn (bù ping), vd 50
-    static double reach = 3.0;       // tầm chém
-    static float minCooldown = 0.95f;// vũ khí hồi tối thiểu bao nhiêu mới chém (0..1)
-    static boolean skill = false;    // chuột phải ngay trước khi chém
-    static boolean learn = false;    // tự học sát thương 1 phát từ các lần chém của mod
+    static final KeyBinding.Category CATEGORY = KeyBinding.Category.create(Identifier.of("lasthit", "main"));
+    static KeyBinding toggleKey, menuKey;
 
-    // ===== Trạng thái =====
-    private static final KeyBinding.Category CATEGORY = KeyBinding.Category.create(Identifier.of("lasthit", "main"));
-    private static KeyBinding toggleKey;
-    private static int tickN = 0;
-    private static LivingEntity probe;
-    private static float probeHp;
-    private static int probeTick;
-    private static final List<Double> samples = new ArrayList<>();
+    enum St { IDLE, WARP_WAIT, FLY_ON, GO, SCAN, ENGAGE }
+
+    static St st = St.IDLE;
+    static int cur = -1;            // boss đang xử lý (chỉ số trong Cfg.I.bosses)
+    static int t = 0;               // đếm tick trong trạng thái
+    static int tickN = 0;
+    static int missing = 0;         // số tick liên tiếp không thấy boss
+    static int deadWait = 0;
+    static int detours = 0;         // số lần phải bay vòng vì kẹt
+    static int progressTick = 0;
+    static double bestDist = 1e9;
+    static int detour = 0;          // tick còn lại của đoạn bay vọt lên né vật cản
+    static boolean engaged = false;
+    static boolean wasDead = false;
+    static String curWarp = "";     // lệnh warp đã dùng, "" = chưa biết đang ở đâu
+    static int kills = 0, deaths = 0;
+    static final Map<Integer, Long> pending = new LinkedHashMap<>(); // boss đang chờ đánh
+
+    // học sát thương
+    static LivingEntity probe;
+    static double probeHp;
+    static int probeTick;
+    static final List<Double> samples = new ArrayList<>();
 
     @Override
     public void onInitializeClient() {
         toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.lasthit.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_K, CATEGORY));
+        menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.lasthit.menu", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, CATEGORY));
         ClientTickEvents.END_CLIENT_TICK.register(LastHitClient::tick);
-        registerCommands();
+        ClientReceiveMessageEvents.GAME.register((msg, overlay) -> {
+            if (!overlay) onMessage(msg.getString());
+        });
+        ClientReceiveMessageEvents.CHAT.register((msg, signed, sender, params, ts) -> onMessage(msg.getString()));
     }
 
-    private static void say(String s) {
+    // ===================== tiện ích =====================
+    static void hud(String s) {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc.player != null) mc.player.sendMessage(Text.literal("[LastHit] " + s), true);
+    }
+
+    static void say(String s) {
         MinecraftClient mc = MinecraftClient.getInstance();
         if (mc.player != null) mc.player.sendMessage(Text.literal("[LastHit] " + s), false);
     }
 
-    private static boolean matches(Entity e) {
-        if (targetName.isBlank()) return false;
-        String n = targetName.toLowerCase();
-        if (e.getName().getString().toLowerCase().contains(n)) return true;
-        Text cn = e.getCustomName();
-        return cn != null && cn.getString().toLowerCase().contains(n);
+    static String status() {
+        String state = !Cfg.I.auto ? "⚪ tự động TẮT"
+                : st == St.IDLE ? "🟢 chờ thông báo boss"
+                : "🟡 " + st + (cur >= 0 ? " - " + Cfg.I.bosses.get(cur).label : "");
+        return state + " | Boss đã hạ: " + kills + " | Chết: " + deaths + " | Đang chờ: " + pending.size();
     }
 
-    /** Khoảng cách từ điểm p tới hộp va chạm b (0 nếu nằm trong) */
-    private static double distToBox(Vec3d p, Box b) {
+    static Vec3d eye(ClientPlayerEntity p) {
+        return new Vec3d(p.getX(), p.getEyeY(), p.getZ());
+    }
+
+    static double distToBox(Vec3d p, Box b) {
         double dx = Math.max(Math.max(b.minX - p.x, 0), p.x - b.maxX);
         double dy = Math.max(Math.max(b.minY - p.y, 0), p.y - b.maxY);
         double dz = Math.max(Math.max(b.minZ - p.z, 0), p.z - b.maxZ);
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
-    private static void tick(MinecraftClient mc) {
-        tickN++;
-        while (toggleKey.wasPressed()) {
-            enabled = !enabled;
-            if (mc.player != null) {
-                mc.player.sendMessage(Text.literal("LastHit: " + (enabled ? "BẬT" : "TẮT")
-                        + (targetName.isBlank() ? " (chưa đặt tên: /lasthit name ...)" : "")), true);
-            }
-        }
-        // học sát thương: so máu mục tiêu 4 tick sau khi chém
-        if (probe != null && tickN - probeTick >= 4) {
-            if (learn && probe.isAlive()) {
-                double drop = probeHp - probe.getHealth();
-                if (drop > 0) {
-                    samples.add(drop);
-                    if (samples.size() > 7) samples.remove(0);
-                    if (samples.size() >= 3) {
-                        List<Double> s = new ArrayList<>(samples);
-                        Collections.sort(s);
-                        dmg = s.get(s.size() / 2); // trung vị
-                    }
-                }
-            }
-            probe = null;
-        }
-
-        if (!enabled || mc.player == null || mc.world == null || mc.interactionManager == null) return;
-        if (mc.currentScreen != null || targetName.isBlank()) return;
-        ClientPlayerEntity p = mc.player;
-        if (p.getAttackCooldownProgress(0.5f) < minCooldown) return;
-
-        Vec3d eye = p.getEyePos();
-        LivingEntity best = null;
-        for (Entity e : mc.world.getEntities()) {
-            if (!(e instanceof LivingEntity le) || e == p || e instanceof ArmorStandEntity || !le.isAlive()) continue;
-            if (!matches(le)) continue;
-            if (distToBox(eye, le.getBoundingBox()) > reach) continue;
-            if (le.getHealth() > dmg + margin) continue;
-            if (best == null || le.getHealth() < best.getHealth()) best = le;
-        }
-        if (best == null) return;
-
-        if (skill) mc.interactionManager.interactItem(p, Hand.MAIN_HAND); // chuột phải
-        probe = best;
-        probeHp = best.getHealth();
-        probeTick = tickN;
-        mc.interactionManager.attackEntity(p, best);
-        p.swingHand(Hand.MAIN_HAND);
+    static double dist(ClientPlayerEntity p, Vec3d t) {
+        double dx = t.x - p.getX(), dy = t.y - p.getY(), dz = t.z - p.getZ();
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
-    private static void registerCommands() {
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
-                dispatcher.register(literal("lasthit")
-                        .then(literal("on").executes(c -> { enabled = true; say("BẬT"); return 1; }))
-                        .then(literal("off").executes(c -> { enabled = false; say("TẮT"); return 1; }))
-                        .then(literal("name").then(argument("text", StringArgumentType.greedyString())
-                                .executes(c -> {
-                                    targetName = StringArgumentType.getString(c, "text");
-                                    say("Mục tiêu: " + targetName);
-                                    return 1;
-                                })))
-                        .then(literal("dmg").then(argument("value", DoubleArgumentType.doubleArg(1))
-                                .executes(c -> {
-                                    dmg = DoubleArgumentType.getDouble(c, "value");
-                                    say("Sát thương 1 phát: " + dmg);
-                                    return 1;
-                                })))
-                        .then(literal("margin").then(argument("value", DoubleArgumentType.doubleArg(0))
-                                .executes(c -> {
-                                    margin = DoubleArgumentType.getDouble(c, "value");
-                                    say("Chém sớm thêm: " + margin + " máu");
-                                    return 1;
-                                })))
-                        .then(literal("reach").then(argument("value", DoubleArgumentType.doubleArg(1, 6))
-                                .executes(c -> {
-                                    reach = DoubleArgumentType.getDouble(c, "value");
-                                    say("Tầm chém: " + reach);
-                                    return 1;
-                                })))
-                        .then(literal("skill").then(literal("on").executes(c -> { skill = true; say("Chuột phải trước khi chém: BẬT"); return 1; }))
-                                .then(literal("off").executes(c -> { skill = false; say("Chuột phải trước khi chém: TẮT"); return 1; })))
-                        .then(literal("learn").then(literal("on").executes(c -> { learn = true; samples.clear(); say("Tự học sát thương: BẬT"); return 1; }))
-                                .then(literal("off").executes(c -> { learn = false; say("Tự học sát thương: TẮT"); return 1; })))
-                        .then(literal("status").executes(c -> {
-                            say((enabled ? "BẬT" : "TẮT") + " | mục tiêu=" + (targetName.isBlank() ? "(chưa đặt)" : targetName)
-                                    + " | dmg=" + dmg + " | margin=" + margin + " | reach=" + reach
-                                    + " | skill=" + skill + " | learn=" + learn);
-                            return 1;
-                        }))));
+    /** Lấy số máu từ chữ kiểu "❤ 2,500/30,000": số bên TRÁI dấu / */
+    static Double hpFromText(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) != '/') continue;
+            int j = i;
+            while (j > 0 && s.charAt(j - 1) == ' ') j--;
+            int end = j;
+            while (j > 0 && (Character.isDigit(s.charAt(j - 1)) || s.charAt(j - 1) == ',' || s.charAt(j - 1) == '.')) j--;
+            if (j == end) continue;
+            String digits = s.substring(j, end).replaceAll("[^0-9]", "");
+            if (!digits.isEmpty()) {
+                try {
+                    return Double.parseDouble(digits);
+                } catch (Exception ignored) {}
+            }
+        }
+        return null;
+    }
+
+    static double hpOf(LivingEntity le) {
+        Double h = hpFromText(le.getName().getString());
+        return h != null ? h : le.getHealth();
+    }
+
+    static boolean nameMatches(Entity e, String name) {
+        if (name == null || name.isBlank()) return false;
+        String n = name.toLowerCase().trim();
+        if (e.getName().getString().toLowerCase().contains(n)) return true;
+        Text cn = e.getCustomName();
+        return cn != null && cn.getString().toLowerCase().contains(n);
+    }
+
+    static LivingEntity findBoss(MinecraftClient mc, ClientPlayerEntity p, Cfg.BossCfg b) {
+        LivingEntity best = null;
+        double bd = 1e18;
+        for (Entity e : mc.world.getEntities()) {
+            if (!(e instanceof LivingEntity le) || e == p || e instanceof ArmorStandEntity || !le.isAlive()) continue;
+            if (!nameMatches(le, b.name)) continue;
+            double d = p.squaredDistanceTo(le);
+            if (d < bd) {
+                bd = d;
+                best = le;
+            }
+        }
+        return best;
+    }
+
+    // ===================== thông báo chat =====================
+    static void onMessage(String s) {
+        String low = s.toLowerCase();
+        String kw = Cfg.I.announce == null ? "" : Cfg.I.announce.toLowerCase().trim();
+        if (!kw.isEmpty() && !low.contains(kw)) return;
+        List<Cfg.BossCfg> bs = Cfg.I.bosses;
+        for (int i = 0; i < bs.size(); i++) {
+            Cfg.BossCfg b = bs.get(i);
+            if (!b.enabled || b.name.isBlank() || !low.contains(b.name.toLowerCase().trim())) continue;
+            if (low.contains("hạ gục")) {
+                pending.remove(i);
+                if (cur == i && st != St.IDLE) finishCurrent(engaged);
+            } else if (low.contains("xuất hiện") && !pending.containsKey(i)) {
+                pending.put(i, System.currentTimeMillis());
+                say("🚨 Boss " + b.name + " xuất hiện (" + b.label + ")");
+                Hook.event("🚨 Boss " + b.name + " xuất hiện (" + b.label + ")");
+            }
+        }
+    }
+
+    static int bestPending() {
+        int best = -1;
+        for (Map.Entry<Integer, Long> en : pending.entrySet()) {
+            int i = en.getKey();
+            Cfg.BossCfg b = Cfg.I.bosses.get(i);
+            if (!b.enabled) continue;
+            if (best < 0) {
+                best = i;
+                continue;
+            }
+            Cfg.BossCfg bb = Cfg.I.bosses.get(best);
+            if (b.priority < bb.priority || (b.priority == bb.priority && en.getValue() < pending.get(best))) best = i;
+        }
+        return best;
+    }
+
+    static void finishCurrent(boolean killed) {
+        if (cur >= 0) {
+            Cfg.BossCfg b = Cfg.I.bosses.get(cur);
+            if (killed) {
+                kills++;
+                Hook.event("✅ Đã hạ " + b.name + " (tổng " + kills + ")");
+            } else {
+                Hook.event("➖ " + b.name + " đã biến mất / bị người khác hạ");
+            }
+            pending.remove(cur);
+        }
+        resetState();
+    }
+
+    static void resetState() {
+        st = St.IDLE;
+        cur = -1;
+        engaged = false;
+        missing = 0;
+        t = 0;
+        detour = 0;
+        detours = 0;
+    }
+
+    // ===================== vòng lặp chính =====================
+    static void tick(MinecraftClient mc) {
+        tickN++;
+        while (toggleKey.wasPressed()) {
+            Cfg.I.auto = !Cfg.I.auto;
+            Cfg.save();
+            if (!Cfg.I.auto) resetState();
+            hud("Tự động boss: " + (Cfg.I.auto ? "BẬT" : "TẮT"));
+            Hook.event("Tự động boss: " + (Cfg.I.auto ? "BẬT" : "TẮT"));
+        }
+        while (menuKey.wasPressed()) {
+            if (mc.currentScreen == null) mc.setScreen(new LastHitScreen());
+        }
+        ClientPlayerEntity p = mc.player;
+        if (p == null || mc.world == null || mc.interactionManager == null) return;
+
+        learnTick();
+
+        // chết: đếm, hồi sinh, lần sau sẽ warp lại
+        if (!p.isAlive()) {
+            if (!wasDead) {
+                wasDead = true;
+                deaths++;
+                curWarp = "";
+                if (st != St.IDLE) st = St.IDLE;
+                engaged = false;
+                Hook.event("💀 Chết lần " + deaths);
+            }
+            p.requestRespawn();
+            return;
+        }
+        if (wasDead) {
+            wasDead = false;
+            deadWait = 60;
+        }
+        if (deadWait > 0) {
+            deadWait--;
+            return;
+        }
+        if (mc.currentScreen != null) return;
+
+        if (Cfg.I.auto) automation(mc, p);
+        if (Cfg.I.lastHit) lastHitPass(mc, p);
+    }
+
+    static void keepFlying(ClientPlayerEntity p) {
+        PlayerAbilities ab = p.getAbilities();
+        if (ab.allowFlying && !ab.flying) {
+            ab.flying = true;
+            p.sendAbilitiesUpdate();
+        }
+    }
+
+    static void fly(ClientPlayerEntity p, Vec3d target) {
+        double dx = target.x - p.getX(), dy = target.y - p.getY(), dz = target.z - p.getZ();
+        double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 0.05) {
+            p.setVelocity(0, 0, 0);
+            return;
+        }
+        double s = Math.min(Cfg.I.flySpeed, len);
+        p.setVelocity(dx / len * s, dy / len * s, dz / len * s);
+    }
+
+    static void lookAt(ClientPlayerEntity p, Vec3d t) {
+        double dx = t.x - p.getX(), dy = t.y - p.getEyeY(), dz = t.z - p.getZ();
+        double h = Math.sqrt(dx * dx + dz * dz);
+        p.setYaw((float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0));
+        p.setPitch((float) -Math.toDegrees(Math.atan2(dy, h)));
+    }
+
+    /** Điểm cách sau lưng boss 1 block */
+    static Vec3d behind(LivingEntity le) {
+        double r = Math.toRadians(le.getYaw());
+        return new Vec3d(le.getX() + Math.sin(r), le.getY(), le.getZ() - Math.cos(r));
+    }
+
+    static void automation(MinecraftClient mc, ClientPlayerEntity p) {
+        switch (st) {
+            case IDLE -> {
+                int i = bestPending();
+                if (i < 0) return;
+                cur = i;
+                engaged = false;
+                missing = 0;
+                t = 0;
+                detour = 0;
+                detours = 0;
+                Cfg.BossCfg b = Cfg.I.bosses.get(i);
+                if (!b.warp.equals(curWarp)) {
+                    p.networkHandler.sendChatCommand(b.warp);
+                    curWarp = b.warp;
+                    st = St.WARP_WAIT;
+                    t = 100; // chờ 5 giây cho warp xong
+                    Hook.event("Warp /" + b.warp + " đánh " + b.name);
+                } else {
+                    st = St.FLY_ON;
+                }
+            }
+            case WARP_WAIT -> {
+                if (--t <= 0) {
+                    st = St.FLY_ON;
+                    t = 0;
+                }
+            }
+            case FLY_ON -> {
+                PlayerAbilities ab = p.getAbilities();
+                if (!ab.allowFlying) {
+                    // chưa được bay: /fly (thử tối đa 3 lần, mỗi lần cách 3 giây)
+                    if (t % 60 == 0) {
+                        if (t / 60 >= 3) {
+                            say("Không bật được bay, bỏ boss này");
+                            pending.remove(cur);
+                            resetState();
+                            return;
+                        }
+                        p.networkHandler.sendChatCommand("fly");
+                    }
+                    t++;
+                    return;
+                }
+                keepFlying(p);
+                t = 0;
+                st = St.GO;
+                bestDist = 1e9;
+                progressTick = tickN;
+            }
+            case GO -> {
+                Cfg.BossCfg b = Cfg.I.bosses.get(cur);
+                if (findBoss(mc, p, b) != null) {
+                    st = St.ENGAGE;
+                    return;
+                }
+                if (!b.hasPos) {
+                    say("Chưa có tọa độ cho " + b.label + " (mở menu, bấm Lấy tọa độ)");
+                    pending.remove(cur);
+                    resetState();
+                    return;
+                }
+                keepFlying(p);
+                Vec3d target = new Vec3d(b.x, b.y, b.z);
+                if (detour > 0) {
+                    detour--;
+                    target = new Vec3d(p.getX(), p.getY() + 6, p.getZ()); // vọt lên né vật cản
+                } else {
+                    double d = dist(p, target);
+                    if (d < 1.2) {
+                        p.setVelocity(0, 0, 0);
+                        st = St.SCAN;
+                        t = 0;
+                        return;
+                    }
+                    if (d < bestDist - 0.5) {
+                        bestDist = d;
+                        progressTick = tickN;
+                    } else if (tickN - progressTick > 60) {
+                        // 3 giây không nhích: bay vọt lên rồi thử lại
+                        detours++;
+                        progressTick = tickN;
+                        if (detours > 4) {
+                            curWarp = ""; // kẹt hẳn: warp lại
+                            st = St.IDLE;
+                            return;
+                        }
+                        detour = 30;
+                    }
+                }
+                fly(p, target);
+            }
+            case SCAN -> {
+                Cfg.BossCfg b = Cfg.I.bosses.get(cur);
+                if (findBoss(mc, p, b) != null) {
+                    st = St.ENGAGE;
+                    return;
+                }
+                keepFlying(p);
+                p.setVelocity(0, 0, 0);
+                if (++t > 3000) { // 150 giây không thấy
+                    say("Không thấy boss " + b.name + ", bỏ qua");
+                    Hook.event("❓ Không thấy boss " + b.name);
+                    pending.remove(cur);
+                    resetState();
+                }
+            }
+            case ENGAGE -> engage(mc, p);
+        }
+    }
+
+    static void engage(MinecraftClient mc, ClientPlayerEntity p) {
+        Cfg.BossCfg b = Cfg.I.bosses.get(cur);
+        LivingEntity le = findBoss(mc, p, b);
+        if (le == null) {
+            if (++missing > 40) finishCurrent(engaged);
+            return;
+        }
+        missing = 0;
+        // đang chờ máu mà có boss ưu tiên cao hơn thì chuyển sang
+        if (!engaged) {
+            int bp = bestPending();
+            if (bp >= 0 && bp != cur && Cfg.I.bosses.get(bp).priority < b.priority) {
+                resetState();
+                return;
+            }
+        }
+        keepFlying(p);
+        fly(p, behind(le));
+        lookAt(p, new Vec3d(le.getX(), le.getY() + le.getHeight() * 0.85, le.getZ()));
+
+        double hp = hpOf(le);
+        if (!engaged && hp <= Cfg.I.dmg * Cfg.I.mult) {
+            engaged = true;
+            say("Máu boss " + b.name + " = " + (long) hp + " <= " + (long) (Cfg.I.dmg * Cfg.I.mult) + ": vào đánh");
+            Hook.event("⚔️ Bắt đầu đánh " + b.name + " (máu " + (long) hp + ")");
+            if (Cfg.I.skill) mc.interactionManager.interactItem(p, Hand.MAIN_HAND); // chuột phải
+        }
+        if (engaged) attack(mc, p, le);
+    }
+
+    static boolean attack(MinecraftClient mc, ClientPlayerEntity p, LivingEntity le) {
+        if (p.getAttackCooldownProgress(0.5f) < 0.95f) return false;
+        if (distToBox(eye(p), le.getBoundingBox()) > Cfg.I.reach) return false;
+        probe = le;
+        probeHp = hpOf(le);
+        probeTick = tickN;
+        mc.interactionManager.attackEntity(p, le);
+        p.swingHand(Hand.MAIN_HAND);
+        return true;
+    }
+
+    /** Chém last-hit: boss (đang bật) trong tầm chém và máu <= dmg + margin */
+    static void lastHitPass(MinecraftClient mc, ClientPlayerEntity p) {
+        if (p.getAttackCooldownProgress(0.5f) < 0.95f) return;
+        LivingEntity best = null;
+        double bestHp = 1e18;
+        for (Entity e : mc.world.getEntities()) {
+            if (!(e instanceof LivingEntity le) || e == p || e instanceof ArmorStandEntity || !le.isAlive()) continue;
+            boolean match = false;
+            for (Cfg.BossCfg b : Cfg.I.bosses) {
+                if (b.enabled && nameMatches(le, b.name)) {
+                    match = true;
+                    break;
+                }
+            }
+            if (!match || distToBox(eye(p), le.getBoundingBox()) > Cfg.I.reach) continue;
+            double hp = hpOf(le);
+            if (hp > Cfg.I.dmg + Cfg.I.margin) continue;
+            if (hp < bestHp) {
+                bestHp = hp;
+                best = le;
+            }
+        }
+        if (best == null) return;
+        if (Cfg.I.skill) mc.interactionManager.interactItem(p, Hand.MAIN_HAND);
+        attack(mc, p, best);
+    }
+
+    /** Học sát thương 1 phát: so máu 4 tick sau khi chém, lấy trung vị */
+    static void learnTick() {
+        if (probe == null || tickN - probeTick < 4) return;
+        if (Cfg.I.learn && probe.isAlive()) {
+            double drop = probeHp - hpOf(probe);
+            if (drop > 0) {
+                samples.add(drop);
+                if (samples.size() > 7) samples.remove(0);
+                if (samples.size() >= 3) {
+                    List<Double> s = new ArrayList<>(samples);
+                    Collections.sort(s);
+                    Cfg.I.dmg = s.get(s.size() / 2);
+                }
+            }
+        }
+        probe = null;
     }
 }

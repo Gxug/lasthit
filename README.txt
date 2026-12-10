@@ -1,23 +1,20 @@
 LastHit - Fabric 1.21.11, mod phía client (bỏ vào thư mục mods như Meteor)
 
-CÁCH 1: BUILD TRÊN MÁY (cần JDK 21)
-  gradle wrapper --gradle-version 9.2.1     (1 lần)
-  ./gradlew build                            (Windows: gradlew.bat build)
-  Lấy build/libs/lasthit-1.0.0.jar (KHÔNG lấy file -sources.jar)
+BUILD ONLINE (không cài gì): upload toàn bộ thư mục lên GitHub (kèm .github), tab Actions -> build -> tải artifact lasthit-jar.
+BUILD TRÊN MÁY (JDK 21): gradle wrapper --gradle-version 9.2.1 ; ./gradlew build ; lấy build/libs/lasthit-1.0.0.jar (không lấy -sources.jar)
 
-CÁCH 2: BUILD ONLINE, KHÔNG CÀI GÌ
-  Tạo repo GitHub, upload TOÀN BỘ nội dung thư mục này (nhớ cả thư mục .github),
-  vào tab Actions -> chọn "build" -> Run workflow. Xong tải artifact "lasthit-jar".
-
-CÀI VÀO GAME
-  Cần Fabric Loader 0.18+ và Fabric API cho 1.21.11 trong thư mục mods, rồi bỏ lasthit-1.0.0.jar vào cùng chỗ.
+CÀI: Fabric Loader 0.18+ và Fabric API cho 1.21.11 + lasthit-1.0.0.jar trong thư mục mods.
 
 DÙNG
-  Phím K: bật/tắt.
-  /lasthit name <tên boss>   (bắt buộc, chưa đặt tên thì mod không chém gì)
-  /lasthit dmg <số>          sát thương 1 phát chém
-  /lasthit margin <số>       chém sớm thêm chừng này máu để bù ping
-  /lasthit reach <số>        tầm chém (mặc định 3.0)
-  /lasthit skill on|off      chuột phải ngay trước khi chém
-  /lasthit learn on|off      tự học sát thương từ các lần chém
-  /lasthit on|off|status
+  Right Shift : mở menu (đổi phím ở Cài đặt > Điều khiển > LastHit)
+  K           : bật/tắt TỰ ĐỘNG boss
+  Tab Boss    : mỗi dòng D1..D5, WBO (D4 có 2 boss): nút BẬT/TẮT, tên boss, tọa độ (bấm để lấy chỗ đang đứng), số ưu tiên
+  Tab Misc    : Webhook BẬT/TẮT + link, sát thương 1 phát (last hit), hệ số vào canh (mặc định 3),
+                bù ping, tầm chém, tốc độ bay, từ khóa thông báo, chuột phải trước khi chém,
+                nút "Copy tọa độ đang đứng"
+  Cấu hình lưu ở .minecraft/config/lasthit.json
+
+CÁCH HOẠT ĐỘNG
+  Có thông báo (chứa từ khóa + tên boss + "xuất hiện") -> /dN (hoặc /wbo) -> /fly -> bay tới tọa độ -> tìm boss ->
+  bay ra sau lưng 1 block -> chờ máu <= dmg x hệ số -> chuột phải (nếu bật) rồi chém tới chết.
+  Chết thì hồi sinh, warp lại, bay lại. Máu <= dmg thì chém last-hit.

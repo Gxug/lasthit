@@ -3,7 +3,7 @@
   "id": "lasthit",
   "version": "${version}",
   "name": "LastHit",
-  "description": "Tự chém khi máu mục tiêu <= sát thương 1 phát. Bật/tắt bằng phím K hoặc /lasthit.",
+  "description": "Tự bay tới boss, chờ máu rồi chém, chém last-hit. Menu: Right Shift. Bật/tắt: K.",
   "authors": [],
   "environment": "client",
   "entrypoints": {
