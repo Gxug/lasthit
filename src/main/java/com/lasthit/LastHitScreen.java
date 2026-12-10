@@ -49,16 +49,16 @@ public class LastHitScreen extends Screen {
         int cx = this.width / 2;
 
         addDrawableChild(ButtonWidget.builder(Text.literal("Boss"), b -> { tab = 0; build(); })
-                .dimensions(cx - 210, 8, 60, 20).build());
+                .dimensions(cx - 240, 8, 60, 20).build());
         addDrawableChild(ButtonWidget.builder(Text.literal("Misc"), b -> { tab = 1; build(); })
-                .dimensions(cx - 146, 8, 60, 20).build());
+                .dimensions(cx - 176, 8, 60, 20).build());
         addDrawableChild(ButtonWidget.builder(Text.literal("TỰ ĐỘNG: " + onOff(Cfg.I.auto)), b -> {
             Cfg.I.auto = !Cfg.I.auto;
             if (!Cfg.I.auto) LastHitClient.resetState();
             b.setMessage(Text.literal("TỰ ĐỘNG: " + onOff(Cfg.I.auto)));
-        }).dimensions(cx + 60, 8, 150, 20).build());
+        }).dimensions(cx + 90, 8, 150, 20).build());
 
-        if (tab == 0) buildBosses(cx - 210);
+        if (tab == 0) buildBosses(cx - 240);
         else buildMisc(cx - 210);
 
         addDrawableChild(ButtonWidget.builder(Text.literal("Xong"), b -> close())
@@ -72,9 +72,10 @@ public class LastHitScreen extends Screen {
     }
 
     private void buildBosses(int left) {
-        labels.add(new Label("Tên boss", left + 110, 34));
-        labels.add(new Label("Tọa độ (bấm để lấy chỗ đang đứng)", left + 256, 34));
-        labels.add(new Label("Ưu", left + 378, 34));
+        labels.add(new Label("Tên boss", left + 112, 34));
+        labels.add(new Label("Thông báo xuất hiện", left + 226, 34));
+        labels.add(new Label("Tọa độ", left + 352, 34));
+        labels.add(new Label("Ưu", left + 450, 34));
         for (int i = 0; i < Cfg.I.bosses.size(); i++) {
             Cfg.BossCfg b = Cfg.I.bosses.get(i);
             int y = 48 + i * 26;
@@ -82,14 +83,21 @@ public class LastHitScreen extends Screen {
                 b.enabled = !b.enabled;
                 btn.setMessage(Text.literal(onOff(b.enabled)));
             }).dimensions(left, y, 40, 20).build());
-            labels.add(new Label(b.label, left + 46, y + 6));
+            labels.add(new Label(b.label, left + 44, y + 6));
 
-            TextFieldWidget name = new TextFieldWidget(this.textRenderer, left + 110, y, 140, 20, Text.literal("Tên boss"));
+            TextFieldWidget name = new TextFieldWidget(this.textRenderer, left + 112, y, 110, 20, Text.literal("Tên boss"));
             name.setMaxLength(64);
             name.setText(b.name);
-            name.setPlaceholder(Text.literal("nhập tên boss"));
+            name.setPlaceholder(Text.literal("tên boss"));
             name.setChangedListener(s -> b.name = s);
             addDrawableChild(name);
+
+            TextFieldWidget ann = new TextFieldWidget(this.textRenderer, left + 226, y, 122, 20, Text.literal("Thông báo"));
+            ann.setMaxLength(120);
+            ann.setText(b.announce);
+            ann.setPlaceholder(Text.literal("chữ trong thông báo"));
+            ann.setChangedListener(s -> b.announce = s);
+            addDrawableChild(ann);
 
             addDrawableChild(ButtonWidget.builder(Text.literal(coordText(b)), btn -> {
                 MinecraftClient mc = MinecraftClient.getInstance();
@@ -100,9 +108,9 @@ public class LastHitScreen extends Screen {
                 b.hasPos = true;
                 mc.keyboard.setClipboard(String.format(Locale.ROOT, "%.1f %.1f %.1f", b.x, b.y, b.z));
                 btn.setMessage(Text.literal(coordText(b)));
-            }).dimensions(left + 256, y, 118, 20).build());
+            }).dimensions(left + 352, y, 92, 20).build());
 
-            TextFieldWidget prio = new TextFieldWidget(this.textRenderer, left + 378, y, 32, 20, Text.literal("Ưu tiên"));
+            TextFieldWidget prio = new TextFieldWidget(this.textRenderer, left + 448, y, 32, 20, Text.literal("Ưu tiên"));
             prio.setMaxLength(3);
             prio.setText(String.valueOf(b.priority));
             prio.setChangedListener(s -> {
@@ -112,7 +120,7 @@ public class LastHitScreen extends Screen {
             });
             addDrawableChild(prio);
         }
-        labels.add(new Label("Số ưu tiên NHỎ = đánh trước. Bật BẬT cho con nào muốn farm.", left, 48 + 7 * 26 + 2));
+        labels.add(new Label("Mỗi boss 1 thông báo riêng. Tọa độ: đứng ở chỗ muốn rồi bấm. Ưu tiên: số NHỎ đánh trước.", left, 48 + 7 * 26 + 2));
     }
 
     private void toggle(int x, int y, int w, String name, boolean cur, Consumer<Boolean> set) {
@@ -138,7 +146,8 @@ public class LastHitScreen extends Screen {
     }
 
     private void buildMisc(int left) {
-        int y = 36;
+        int y = 34;
+        int step = 22;
         toggle(left, y, 110, "Webhook", Cfg.I.webhookOn, v -> Cfg.I.webhookOn = v);
         TextFieldWidget url = new TextFieldWidget(this.textRenderer, left + 116, y, 300, 20, Text.literal("Webhook URL"));
         url.setMaxLength(300);
@@ -150,37 +159,43 @@ public class LastHitScreen extends Screen {
         });
         addDrawableChild(url);
 
-        y += 24;
+        y += step;
         numField(left, y, "Sát thương 1 phát chém (last hit)", Cfg.I.dmg, v -> Cfg.I.dmg = v);
-        y += 24;
+        y += step;
         numField(left, y, "Hệ số vào canh (máu <= dmg x hệ số)", Cfg.I.mult, v -> Cfg.I.mult = v);
-        y += 24;
+        y += step;
         numField(left, y, "Chém last-hit sớm thêm (bù ping)", Cfg.I.margin, v -> Cfg.I.margin = v);
-        y += 24;
-        numField(left, y, "Tầm chém (block)", Cfg.I.reach, v -> Cfg.I.reach = v);
-        y += 24;
+        y += step;
+        numField(left, y, "Tầm chém (block, nên 2.8)", Cfg.I.reach, v -> Cfg.I.reach = v);
+        y += step;
         numField(left, y, "Tốc độ bay (block/tick, <= 0.5)", Cfg.I.flySpeed, v -> Cfg.I.flySpeed = Math.min(Math.max(v, 0.05), 1.0));
+        y += step;
+        numField(left, y, "Số entity tối đa mỗi lần chém", Cfg.I.maxTargets, v -> Cfg.I.maxTargets = (int) Math.max(1, Math.min(8, v)));
 
-        y += 24;
-        labels.add(new Label("Từ khóa thông báo boss", left, y + 6));
+        y += step;
+        labels.add(new Label("Từ khóa chung (boss nào để trống ô thông báo)", left, y + 6));
         TextFieldWidget ann = new TextFieldWidget(this.textRenderer, left + 270, y, 140, 20, Text.literal("Từ khóa"));
         ann.setMaxLength(40);
         ann.setText(Cfg.I.announce);
         ann.setChangedListener(s -> Cfg.I.announce = s);
         addDrawableChild(ann);
 
-        y += 24;
-        toggle(left, y, 205, "Chuột phải trước khi chém", Cfg.I.skill, v -> Cfg.I.skill = v);
-        toggle(left + 211, y, 205, "Chém last-hit", Cfg.I.lastHit, v -> Cfg.I.lastHit = v);
-        y += 24;
-        toggle(left, y, 205, "Tự học sát thương", Cfg.I.learn, v -> Cfg.I.learn = v);
+        y += step;
+        toggle(left, y, 205, "Đánh mọi entity trong tầm", Cfg.I.hitAll, v -> Cfg.I.hitAll = v);
+        toggle(left + 211, y, 205, "Chuột phải trước khi chém", Cfg.I.skill, v -> Cfg.I.skill = v);
+        y += step;
+        toggle(left, y, 205, "Chém last-hit", Cfg.I.lastHit, v -> Cfg.I.lastHit = v);
+        toggle(left + 211, y, 205, "Tự học sát thương", Cfg.I.learn, v -> Cfg.I.learn = v);
+        y += step;
         addDrawableChild(ButtonWidget.builder(Text.literal("Copy tọa độ đang đứng"), btn -> {
             MinecraftClient mc = MinecraftClient.getInstance();
             if (mc.player == null) return;
             String s = String.format(Locale.ROOT, "%.1f %.1f %.1f", mc.player.getX(), mc.player.getY(), mc.player.getZ());
             mc.keyboard.setClipboard(s);
             btn.setMessage(Text.literal("Đã copy: " + s));
-        }).dimensions(left + 211, y, 205, 20).build());
+        }).dimensions(left, y, 205, 20).build());
+        addDrawableChild(ButtonWidget.builder(Text.literal("Liệt kê entity quanh (ra chat)"), btn -> LastHitClient.listEntities())
+                .dimensions(left + 211, y, 205, 20).build());
     }
 
     @Override

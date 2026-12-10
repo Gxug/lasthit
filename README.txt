@@ -6,12 +6,13 @@ BUILD TRÊN MÁY (JDK 21): gradle wrapper --gradle-version 9.2.1 ; ./gradlew bui
 CÀI: Fabric Loader 0.18+ và Fabric API cho 1.21.11 + lasthit-1.0.0.jar trong thư mục mods.
 
 DÙNG
-  Right Shift : mở menu (đổi phím ở Cài đặt > Điều khiển > LastHit)
+  Phím -      : mở menu (đổi phím ở Cài đặt > Điều khiển > LastHit)
   K           : bật/tắt TỰ ĐỘNG boss
-  Tab Boss    : mỗi dòng D1..D5, WBO (D4 có 2 boss): nút BẬT/TẮT, tên boss, tọa độ (bấm để lấy chỗ đang đứng), số ưu tiên
+  Tab Boss    : mỗi dòng D1..D5, WBO (D4 có 2 boss): nút BẬT/TẮT, tên boss, THÔNG BÁO RIÊNG của boss đó,
+                tọa độ (bấm để lấy chỗ đang đứng), số ưu tiên
   Tab Misc    : Webhook BẬT/TẮT + link, sát thương 1 phát (last hit), hệ số vào canh (mặc định 3),
-                bù ping, tầm chém, tốc độ bay, từ khóa thông báo, chuột phải trước khi chém,
-                nút "Copy tọa độ đang đứng"
+                bù ping, tầm chém, tốc độ bay, số entity tối đa mỗi lần chém, đánh mọi entity trong tầm, chuột phải,
+                nút "Copy tọa độ đang đứng", nút "Liệt kê entity quanh" (in ra chat id/loại/tên/máu)
   Cấu hình lưu ở .minecraft/config/lasthit.json
 
 CÁCH HOẠT ĐỘNG

@@ -3,7 +3,7 @@
   "id": "lasthit",
   "version": "${version}",
   "name": "LastHit",
-  "description": "Tự bay tới boss, chờ máu rồi chém, chém last-hit. Menu: Right Shift. Bật/tắt: K.",
+  "description": "Tự bay tới boss, chờ máu rồi chém, chém last-hit. Menu: phím -. Bật/tắt: K.",
   "authors": [],
   "environment": "client",
   "entrypoints": {

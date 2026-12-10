@@ -17,6 +17,7 @@ public class Cfg {
         public String warp = "";      // lệnh warp không có dấu /, vd "d1", "wbo"
         public boolean enabled = false;
         public String name = "";      // tên boss
+        public String announce = ""; // chữ trong THÔNG BÁO của boss này (để trống = tên boss + "xuất hiện")
         public boolean hasPos = false;
         public double x, y, z;        // tọa độ bay tới để tìm boss
         public int priority = 1;      // số NHỎ = ưu tiên cao
@@ -40,7 +41,9 @@ public class Cfg {
     public boolean skill = false;         // chuột phải trước khi chém
     public boolean lastHit = true;        // chém last-hit khi máu <= dmg (boss đang bật)
     public boolean learn = false;         // tự học dmg
-    public String announce = "thủ lĩnh";  // từ khóa trong thông báo boss (để trống = không lọc)
+    public String announce = "";          // từ khóa chung, chỉ dùng cho boss nào để trống ô thông báo
+    public boolean hitAll = true;         // đánh mọi entity trong tầm (boss có hitbox ẩn)
+    public int maxTargets = 3;            // tối đa bao nhiêu entity mỗi lần chém
     public boolean webhookOn = false;
     public String webhookUrl = "";
     public String webhookMsgId = "";
@@ -71,6 +74,8 @@ public class Cfg {
                     new BossCfg("WBO", "wbo", 2)));
         }
         if (c.announce == null) c.announce = "";
+        for (BossCfg b : c.bosses) if (b.announce == null) b.announce = "";
+        if (c.maxTargets < 1) c.maxTargets = 1;
         if (c.webhookUrl == null) c.webhookUrl = "";
         if (c.webhookMsgId == null) c.webhookMsgId = "";
         return c;

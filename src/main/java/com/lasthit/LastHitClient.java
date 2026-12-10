@@ -12,6 +12,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.entity.player.PlayerAbilities;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.Identifier;
@@ -21,6 +22,7 @@ import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,7 +30,7 @@ import java.util.Map;
 /**
  * LastHit: tự bay tới boss khi có thông báo, đứng sau lưng chờ máu boss <= dmg * hệ số,
  * rồi chém tới chết. Ngoài ra chém last-hit khi máu boss <= dmg.
- * Phím K: bật/tắt tự động. Phím Right Shift: mở menu.
+ * Phím K: bật/tắt tự động. Phím - (dấu trừ): mở menu.
  */
 public class LastHitClient implements ClientModInitializer {
     static final KeyBinding.Category CATEGORY = KeyBinding.Category.create(Identifier.of("lasthit", "main"));
@@ -63,7 +65,7 @@ public class LastHitClient implements ClientModInitializer {
         toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.lasthit.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_K, CATEGORY));
         menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.lasthit.menu", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, CATEGORY));
+                "key.lasthit.menu", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_MINUS, CATEGORY));
         ClientTickEvents.END_CLIENT_TICK.register(LastHitClient::tick);
         ClientReceiveMessageEvents.GAME.register((msg, overlay) -> {
             if (!overlay) onMessage(msg.getString());
@@ -156,18 +158,28 @@ public class LastHitClient implements ClientModInitializer {
     static void onMessage(String s) {
         String low = s.toLowerCase();
         String kw = Cfg.I.announce == null ? "" : Cfg.I.announce.toLowerCase().trim();
-        if (!kw.isEmpty() && !low.contains(kw)) return;
         List<Cfg.BossCfg> bs = Cfg.I.bosses;
         for (int i = 0; i < bs.size(); i++) {
             Cfg.BossCfg b = bs.get(i);
-            if (!b.enabled || b.name.isBlank() || !low.contains(b.name.toLowerCase().trim())) continue;
-            if (low.contains("hạ gục")) {
+            if (!b.enabled) continue;
+            String name = b.name == null ? "" : b.name.toLowerCase().trim();
+            String ann = b.announce == null ? "" : b.announce.toLowerCase().trim();
+            boolean hasName = !name.isEmpty() && low.contains(name);
+            // thông báo boss bị hạ
+            if (hasName && low.contains("hạ gục")) {
                 pending.remove(i);
                 if (cur == i && st != St.IDLE) finishCurrent(engaged);
-            } else if (low.contains("xuất hiện") && !pending.containsKey(i)) {
+                continue;
+            }
+            // thông báo xuất hiện: riêng của boss này, hoặc (nếu để trống) tên boss + "xuất hiện"
+            boolean appear = !ann.isEmpty()
+                    ? low.contains(ann)
+                    : hasName && low.contains("xuất hiện") && (kw.isEmpty() || low.contains(kw));
+            if (appear && !pending.containsKey(i)) {
                 pending.put(i, System.currentTimeMillis());
-                say("🚨 Boss " + b.name + " xuất hiện (" + b.label + ")");
-                Hook.event("🚨 Boss " + b.name + " xuất hiện (" + b.label + ")");
+                String who = name.isEmpty() ? b.label : b.name;
+                say("🚨 Boss " + who + " xuất hiện (" + b.label + ")");
+                Hook.event("🚨 Boss " + who + " xuất hiện (" + b.label + ")");
             }
         }
     }
@@ -430,15 +442,59 @@ public class LastHitClient implements ClientModInitializer {
         if (engaged) attack(mc, p, le);
     }
 
-    static boolean attack(MinecraftClient mc, ClientPlayerEntity p, LivingEntity le) {
+    /**
+     * Chém 1 lượt: quay mặt vào mục tiêu rồi đánh.
+     * hitAll bật: đánh cả các entity khác trong tầm (boss thường có hitbox ẩn khác entity mang tên),
+     * entity mang tên boss được ưu tiên, tối đa maxTargets entity.
+     */
+    static boolean attack(MinecraftClient mc, ClientPlayerEntity p, LivingEntity named) {
         if (p.getAttackCooldownProgress(0.5f) < 0.95f) return false;
-        if (distToBox(eye(p), le.getBoundingBox()) > Cfg.I.reach) return false;
-        probe = le;
-        probeHp = hpOf(le);
-        probeTick = tickN;
-        mc.interactionManager.attackEntity(p, le);
+        List<LivingEntity> ts = new ArrayList<>();
+        Vec3d eye = eye(p);
+        if (Cfg.I.hitAll) {
+            for (Entity e : mc.world.getEntities()) {
+                if (!(e instanceof LivingEntity le) || e == p || e instanceof ArmorStandEntity || !le.isAlive()) continue;
+                if (e instanceof PlayerEntity && e != named) continue; // không đánh người chơi khác
+                if (distToBox(eye, le.getBoundingBox()) > Cfg.I.reach) continue;
+                ts.add(le);
+            }
+            ts.sort(Comparator.comparingDouble((LivingEntity le) -> le == named ? -1.0 : p.squaredDistanceTo(le)));
+            int max = Math.max(1, Cfg.I.maxTargets);
+            if (ts.size() > max) ts = new ArrayList<>(ts.subList(0, max));
+        } else if (named != null && distToBox(eye, named.getBoundingBox()) <= Cfg.I.reach) {
+            ts.add(named);
+        }
+        if (ts.isEmpty()) return false;
+        LivingEntity first = ts.get(0);
+        lookAt(p, new Vec3d(first.getX(), first.getY() + first.getHeight() * 0.7, first.getZ()));
+        if (named != null) {
+            probe = named;
+            probeHp = hpOf(named);
+            probeTick = tickN;
+        }
+        for (LivingEntity t : ts) mc.interactionManager.attackEntity(p, t);
         p.swingHand(Hand.MAIN_HAND);
         return true;
+    }
+
+    /** In các entity quanh bot ra chat để biết boss thật là entity nào */
+    static void listEntities() {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        ClientPlayerEntity p = mc.player;
+        if (p == null || mc.world == null) return;
+        List<Entity> es = new ArrayList<>();
+        for (Entity e : mc.world.getEntities()) {
+            if (e != p && p.squaredDistanceTo(e) <= 12 * 12) es.add(e);
+        }
+        es.sort(Comparator.comparingDouble(p::squaredDistanceTo));
+        say("Entity trong 12 block: " + es.size());
+        int n = 0;
+        for (Entity e : es) {
+            if (n++ >= 15) break;
+            String hp = e instanceof LivingEntity le ? String.format("%.0f", hpOf(le)) : "-";
+            say("#" + e.getId() + " " + e.getType().getUntranslatedName() + " \"" + e.getName().getString()
+                    + "\" máu=" + hp + " cách " + String.format("%.1f", Math.sqrt(p.squaredDistanceTo(e))));
+        }
     }
 
     /** Chém last-hit: boss (đang bật) trong tầm chém và máu <= dmg + margin */
@@ -455,15 +511,14 @@ public class LastHitClient implements ClientModInitializer {
                     break;
                 }
             }
-            if (!match || distToBox(eye(p), le.getBoundingBox()) > Cfg.I.reach) continue;
+            if (!match) continue;
             double hp = hpOf(le);
-            if (hp > Cfg.I.dmg + Cfg.I.margin) continue;
-            if (hp < bestHp) {
-                bestHp = hp;
-                best = le;
-            }
+            if (hp > Cfg.I.dmg + Cfg.I.margin || hp >= bestHp) continue;
+            bestHp = hp;
+            best = le;
         }
         if (best == null) return;
+        if (!Cfg.I.hitAll && distToBox(eye(p), best.getBoundingBox()) > Cfg.I.reach) return;
         if (Cfg.I.skill) mc.interactionManager.interactItem(p, Hand.MAIN_HAND);
         attack(mc, p, best);
     }
