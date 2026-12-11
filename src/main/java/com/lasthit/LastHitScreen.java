@@ -197,6 +197,11 @@ public class LastHitScreen extends Screen {
         }).dimensions(left, y, 205, 20).build());
         addDrawableChild(ButtonWidget.builder(Text.literal("Liệt kê entity quanh (ra chat)"), btn -> LastHitClient.listEntities())
                 .dimensions(left + 211, y, 205, 20).build());
+        y += step;
+        addDrawableChild(ButtonWidget.builder(Text.literal("Liệt kê thanh máu boss (ra chat)"), btn -> LastHitClient.listBars())
+                .dimensions(left, y, 416, 20).build());
+        y += step;
+        toggle(left, y, 416, "Vào canh là chém liên tục (TẮT = chỉ chém last-hit)", Cfg.I.hitContinuous, v -> Cfg.I.hitContinuous = v);
     }
 
     @Override

@@ -5,6 +5,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.hud.ClientBossBar;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
@@ -20,12 +21,15 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 import org.lwjgl.glfw.GLFW;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * LastHit: tự bay tới boss khi có thông báo, đứng sau lưng chờ máu boss <= dmg * hệ số,
@@ -107,28 +111,106 @@ public class LastHitClient implements ClientModInitializer {
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
-    /** Lấy số máu từ chữ kiểu "❤ 2,500/30,000": số bên TRÁI dấu / */
-    static Double hpFromText(String s) {
-        for (int i = 0; i < s.length(); i++) {
-            if (s.charAt(i) != '/') continue;
-            int j = i;
-            while (j > 0 && s.charAt(j - 1) == ' ') j--;
-            int end = j;
-            while (j > 0 && (Character.isDigit(s.charAt(j - 1)) || s.charAt(j - 1) == ',' || s.charAt(j - 1) == '.')) j--;
-            if (j == end) continue;
-            String digits = s.substring(j, end).replaceAll("[^0-9]", "");
-            if (!digits.isEmpty()) {
-                try {
-                    return Double.parseDouble(digits);
-                } catch (Exception ignored) {}
-            }
+    // ===================== đọc máu boss =====================
+    private static final Pattern HP_SLASH = Pattern.compile("(\\d[\\d.,]*)\\s*([kKmM])?\\s*/\\s*\\d[\\d.,]*\\s*[kKmM]?");
+    private static final Pattern HP_NUM = Pattern.compile("(\\d[\\d.,]*)\\s*([kKmM%])?");
+
+    private static double toNumber(String num, String suffix) {
+        if (suffix != null && !suffix.isEmpty()) {
+            double v = Double.parseDouble(num.replace(',', '.').replaceAll("\\.(?=.*\\.)", ""));
+            char c = Character.toLowerCase(suffix.charAt(0));
+            return c == 'k' ? v * 1_000 : v * 1_000_000;
         }
-        return null;
+        return Double.parseDouble(num.replaceAll("[^0-9]", ""));
     }
 
+    /**
+     * Đọc số máu từ chữ: "5k", "5.2k", "5,000", "5000/30000", "❤ 2,500/30,000 (50%)".
+     * Có dạng A/B thì lấy A; không thì lấy số có đuôi k/m cuối cùng, không có nữa thì số cuối cùng. Bỏ qua số có dấu %.
+     */
+    static Double parseHp(String s) {
+        try {
+            Matcher m = HP_SLASH.matcher(s);
+            if (m.find()) return toNumber(m.group(1), m.group(2));
+            Double withSuffix = null, last = null;
+            Matcher n = HP_NUM.matcher(s);
+            while (n.find()) {
+                String suf = n.group(2);
+                if ("%".equals(suf)) continue;
+                double v = toNumber(n.group(1), suf);
+                last = v;
+                if (suf != null) withSuffix = v;
+            }
+            return withSuffix != null ? withSuffix : last;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Field bossBarField;
+
+    /** Các thanh máu boss đang hiện trên đầu màn hình (đọc bằng reflection nên không phụ thuộc tên mapping) */
+    static List<ClientBossBar> bossBars(MinecraftClient mc) {
+        List<ClientBossBar> out = new ArrayList<>();
+        try {
+            Object hud = mc.inGameHud.getBossBarHud();
+            if (bossBarField == null) {
+                for (Field f : hud.getClass().getDeclaredFields()) {
+                    if (Map.class.isAssignableFrom(f.getType())) {
+                        f.setAccessible(true);
+                        bossBarField = f;
+                        break;
+                    }
+                }
+            }
+            if (bossBarField != null) {
+                for (Object o : ((Map<?, ?>) bossBarField.get(hud)).values()) {
+                    if (o instanceof ClientBossBar bb) out.add(bb);
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    /** Máu boss đọc từ thanh máu trên đầu: thanh có tên boss; nếu chỉ có 1 thanh thì lấy luôn thanh đó */
+    static Double bossBarHp(MinecraftClient mc, Cfg.BossCfg b) {
+        List<ClientBossBar> bars = bossBars(mc);
+        ClientBossBar pick = null;
+        String n = b.name == null ? "" : b.name.toLowerCase().trim();
+        for (ClientBossBar bb : bars) {
+            if (!n.isEmpty() && bb.getName().getString().toLowerCase().contains(n)) {
+                pick = bb;
+                break;
+            }
+        }
+        if (pick == null && bars.size() == 1) pick = bars.get(0);
+        if (pick == null) return null;
+        Double v = parseHp(pick.getName().getString());
+        if (v == null && b.maxHp > 0) v = pick.getPercent() * b.maxHp;
+        return v;
+    }
+
+    /** Máu boss: ưu tiên thanh máu trên đầu, rồi số trong tên entity, cuối cùng mới là máu entity (thường chỉ là 10/20) */
     static double hpOf(LivingEntity le) {
-        Double h = hpFromText(le.getName().getString());
+        MinecraftClient mc = MinecraftClient.getInstance();
+        for (Cfg.BossCfg b : Cfg.I.bosses) {
+            if (!b.enabled || !nameMatches(le, b.name)) continue;
+            Double h = bossBarHp(mc, b);
+            if (h != null) return h;
+        }
+        Double h = parseHp(le.getName().getString());
         return h != null ? h : le.getHealth();
+    }
+
+    /** In các thanh máu boss đang hiện ra chat, để biết server ghi máu kiểu gì */
+    static void listBars() {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        List<ClientBossBar> bars = bossBars(mc);
+        say("Thanh máu boss đang hiện: " + bars.size());
+        for (ClientBossBar bb : bars) {
+            String title = bb.getName().getString();
+            say("\"" + title + "\" | %=" + Math.round(bb.getPercent() * 100) + " | đọc được máu=" + parseHp(title));
+        }
     }
 
     static boolean nameMatches(Entity e, String name) {
@@ -433,13 +515,18 @@ public class LastHitClient implements ClientModInitializer {
         lookAt(p, new Vec3d(le.getX(), le.getY() + le.getHeight() * 0.85, le.getZ()));
 
         double hp = hpOf(le);
+        if (!engaged && tickN % 20 == 0) {
+            hud("Máu " + b.name + ": " + (long) hp + " | vào canh khi <= " + (long) (Cfg.I.dmg * Cfg.I.mult) + " | chém last-hit khi <= " + (long) (Cfg.I.dmg + Cfg.I.margin));
+        }
         if (!engaged && hp <= Cfg.I.dmg * Cfg.I.mult) {
             engaged = true;
-            say("Máu boss " + b.name + " = " + (long) hp + " <= " + (long) (Cfg.I.dmg * Cfg.I.mult) + ": vào đánh");
-            Hook.event("⚔️ Bắt đầu đánh " + b.name + " (máu " + (long) hp + ")");
+            say("Máu boss " + b.name + " = " + (long) hp + " <= " + (long) (Cfg.I.dmg * Cfg.I.mult)
+                    + (Cfg.I.hitContinuous ? ": vào đánh" : ": vào canh, chờ máu <= " + (long) (Cfg.I.dmg + Cfg.I.margin) + " rồi chém last-hit"));
+            Hook.event((Cfg.I.hitContinuous ? "⚔️ Bắt đầu đánh " : "👀 Vào canh ") + b.name + " (máu " + (long) hp + ")");
             if (Cfg.I.skill) mc.interactionManager.interactItem(p, Hand.MAIN_HAND); // chuột phải
         }
-        if (engaged) attack(mc, p, le);
+        // vào canh mà không đánh liên tục thì chỉ đứng sau lưng chờ; phát chém last-hit do lastHitPass lo
+        if (engaged && Cfg.I.hitContinuous) attack(mc, p, le);
     }
 
     /**
@@ -493,7 +580,7 @@ public class LastHitClient implements ClientModInitializer {
             if (n++ >= 15) break;
             String hp = e instanceof LivingEntity le ? String.format("%.0f", hpOf(le)) : "-";
             say("#" + e.getId() + " " + e.getType().getUntranslatedName() + " \"" + e.getName().getString()
-                    + "\" máu=" + hp + " cách " + String.format("%.1f", Math.sqrt(p.squaredDistanceTo(e))));
+                    + "\" máu=" + hp + (e instanceof LivingEntity l2 ? " (entity: " + String.format("%.0f", l2.getHealth()) + ")" : "") + " cách " + String.format("%.1f", Math.sqrt(p.squaredDistanceTo(e))));
         }
     }
 

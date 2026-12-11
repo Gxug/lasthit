@@ -21,6 +21,7 @@ public class Cfg {
         public boolean hasPos = false;
         public double x, y, z;        // tọa độ bay tới để tìm boss
         public int priority = 1;      // số NHỎ = ưu tiên cao
+        public double maxHp = 0;      // (tuỳ chọn, sửa trong lasthit.json) máu tối đa: dùng khi thanh máu chỉ hiện % mà không có số
 
         public BossCfg() {}
 
@@ -39,6 +40,7 @@ public class Cfg {
     public double reach = 3.0;            // tầm chém
     public double flySpeed = 0.45;        // block / tick
     public boolean skill = false;         // chuột phải trước khi chém
+    public boolean hitContinuous = false; // false: vào canh chỉ đứng chờ, KHÔNG đánh, chỉ chém phát last-hit; true: vào canh là chém liên tục
     public boolean lastHit = true;        // chém last-hit khi máu <= dmg (boss đang bật)
     public boolean learn = false;         // tự học dmg
     public String announce = "";          // từ khóa chung, chỉ dùng cho boss nào để trống ô thông báo
